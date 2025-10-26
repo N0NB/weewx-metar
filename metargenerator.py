@@ -31,8 +31,11 @@ from weewx.tags import TimespanBinder
 from datetime import datetime
 import time
 import os.path
+import logging
 import weeutil.weeutil
-import syslog
+import weeutil.logger
+
+log = logging.getLogger(__name__)
 
 class MyMetarSearch(SearchList):
     def __init__(self, generator):
@@ -69,28 +72,31 @@ class MyMetarSearch(SearchList):
                     self.search_list_extension[metar_name] = self.statsHTMLTable(airport)
                     ngen += 1
                 except:
-                    syslog.syslog(syslog.LOG_INFO, "%s: error: Cannot get Metar Report (%s). Recovering the last file saved." % (os.path.basename(__file__), metar_name))                                    
+                    log.warn(f"Cannot get METAR Report {metar_name}. Recovering the last file saved.")
                     # try to get last metar file saved
                     try:
                         with open("/tmp/" + airport + ".metar", 'r') as f:
                             self.search_list_extension[metar_name] = f.read()
                     except:
-                        syslog.syslog(syslog.LOG_INFO, "%s: error: There could not be found an older Metar Report. Skipping!" % os.path.basename(__file__))
+                        log.warn("An older METAR Report could not be found. Skipping!")
                         self.search_list_extension[metar_name] = "Error - No METAR available"
                     
             t2 = time.time()
 
-            syslog.syslog(syslog.LOG_INFO, "%s: Generated %d metar tables in %.2f seconds" %
-                         (os.path.basename(__file__), ngen, t2 - t1))
+            log.info("Generated %d METAR tables in %.2f seconds" % (ngen, t2 - t1))
 
         return [self.search_list_extension]
 
     def statsHTMLTable(self, airport):
         """
-        airport: ICAO Code of Airport to generate metar
+        airport: ICAO Code of Airport to generate METAR
+
+        Lines returned by this URL are plain text of the form (Kansas City International shown):
+        METAR KMCI 261553Z 10018G25KT 10SM BKN017 OVC031 12/09 A3011 RMK AO2 PK WND 10027/1535 DZB41E52 SLP194 P0000 T01220089 $
+        and are stored as received with no further processing.
         """
-        url = "https://www.aviationweather.gov/adds/metars?station_ids=%s+&std_trans=translated&chk_metars=on&hoursStr=most+recent+only&chk_tafs=on&submitmet=Get+Weather" % (airport)
-        syslog.syslog(syslog.LOG_INFO, "%s: request URL - %s" % (os.path.basename(__file__), url))
+        url = f"https://aviationweather.gov/api/data/metar?ids={airport}&format=raw&hours=0"
+        log.debug(f"Request URL: {url}")
 
         import random
         import requests
@@ -101,29 +107,19 @@ class MyMetarSearch(SearchList):
                 rq = requests.get(url, timeout=5.0)
                 rq.raise_for_status()
                 if rq.status_code == requests.codes.ok:
-                    myfile = rq.text
-                    lines = myfile.split("<TR VALIGN=")
-                    syslog.syslog(syslog.LOG_INFO, "%s: request succeeded" % os.path.basename(__file__))
+                    log.debug(f"URL request for {airport} succeeded.")
                     success = True
             except:
                 attempts = attempts + 1
                 time.sleep(random.uniform(3,60))
 
         if attempts == 3:
-            syslog.syslog(syslog.LOG_INFO, "%s: request failed" % os.path.basename(__FILE__))
+            log.error(f"URL request for {airport} failed.")
 
-        # Obtain the new METAR information and replace the airport file
-        if myfile.find("Output produced by METARs form") != -1:
-            htmlText = "<TABLE style=\"border-spacing: 5px;border-collapse: inherit;line-height: 1.3;\">"
-            
-            for i in range(len(lines)):
-                if i > 1:
-                    htmlText += "<TR VALIGN=%s" % lines[i]
+        metar_file = "/tmp/" + airport + ".metar"
+        with open(metar_file, 'w') as f:
+            f.write(rq.text)
+            log.debug(f"METAR text written to {metar_file}")
 
-            mhtml = "/tmp/" + airport + ".metar"
-            with open(mhtml, 'w') as f:
-                f.write(htmlText)
-                syslog.syslog(syslog.LOG_INFO, "%s: modified HTML written to %s" % (os.path.basename(__file__), mhtml))
-
-        ##syslog.syslog(syslog.LOG_INFO, "%s: return - %s" % (os.path.basename(__file__), htmlText))
-        return htmlText
+        log.debug(f"Return - {rq.text}")
+        return rq.text
